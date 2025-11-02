@@ -11,7 +11,6 @@ import tarfile
 import zipfile
 import tempfile
 import torchvision.transforms as transforms
-from torch.nn.parallel.data_parallel import DataParallel
 import torch.backends.cudnn as cudnn
 import pickle
 import types
@@ -27,91 +26,152 @@ from utils.vis import vis_keypoints, vis_3d_multiple_skeleton
 
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--gpu', type=str, dest='gpu_ids')
-    parser.add_argument('--test_epoch', type=str, dest='test_epoch')
+    # parser.add_argument('--gpu', type=str, dest='gpu_ids')
+    parser.add_argument('--model_type', type=str, dest='model_type', choices=['XS','S','M','L'],
+                        help='Model variant: XS (Atto 2UP), S (Femto-L 2UP), M (Femto-L 3UP), L (Femto-L 3UP)')
+    parser.add_argument('--upsample3', action='store_true', 
+                        help='Force 3 upsampling blocks (8->16->32->64). Default uses paper config per model type.')
     args = parser.parse_args()
 
-    # test gpus
-    if not args.gpu_ids:
-        assert 0, print("Please set proper gpu ids")
-
-    if '-' in args.gpu_ids:
-        gpus = args.gpu_ids.split('-')
-        gpus[0] = 0 if not gpus[0].isdigit() else int(gpus[0])
-        gpus[1] = len(mem_info()) if not gpus[1].isdigit() else int(
-            gpus[1]) + 1
-        args.gpu_ids = ','.join(map(lambda x: str(x), list(range(*gpus))))
-
-    assert args.test_epoch, 'Test epoch is required.'
+    assert args.model_type, 'Model type is required.'
     return args
 
 
 # argument parsing
+device = 'cuda' if torch.cuda.is_available() else 'cpu'
 args = parse_args()
-cfg.set_args(args.gpu_ids)
-cudnn.benchmark = True
+# cfg.set_args(args.gpu_ids)
+cudnn.benchmark = True if device == 'cuda' else False
 
-# MuCo joint set
-joint_num = 18 # 21
-joints_name = ('Head_top', 'Thorax', 'R_Shoulder', 'R_Elbow', 'R_Wrist', 'L_Shoulder', 'L_Elbow', 'L_Wrist', 'R_Hip', 'R_Knee', 'R_Ankle', 'L_Hip', 'L_Knee', 'L_Ankle', 'Pelvis', 'Spine', 'Head', 'R_Hand'
-               , 'L_Hand', 'R_Toe', 'L_Toe'
-              )
+# ConvNeXt joint set
+joint_num = 18
+joints_name = ('Pelvis', 'L_Hip', 'L_Knee', 'L_Ankle', 
+                   'R_Hip', 'R_Knee', 'R_Ankle', 'Torso', 
+                   'Neck', 'Head', 'R_Shoulder', 'R_Elbow', 
+                   'R_Wrist', 'L_Shoulder', 'L_Elbow', 'L_Wrist', 
+                   'Thorax', 'Nose')
 flip_pairs = ( (2, 5), (3, 6), (4, 7), (8, 11), (9, 12), (10, 13)
               , (17, 18), (19, 20) 
              )
-skeleton = ( (0, 16), (16, 1), (1, 15), (15, 14), (14, 8), (14, 11), (8, 9), (9, 10)
-            #, (10, 19)
-            , (11, 12), (12, 13)
-            #, (13, 20)
-            , (1, 2), (2, 3), (3, 4), (4, 17), (1, 5), (5, 6), (6, 7)
-            #, (7, 18) 
+skeleton = ( (10, 9), (9, 8), (8, 11), (8, 14),
+            (11, 12), (12, 13), (14, 15), (15, 16),
+            (11, 4), (14, 1), (0, 4), (0, 1),
+            (4, 5), (5, 6), (1, 2), (2, 3)
            )
 
+# --- helper: set model hyperparams per model type to match checkpoints/paper ---
+def set_model_hparams_from_model_type(cfg, model_type: str, force_upsample3: bool = False):
+    # Paper-documented mapping
+    table = {
+        'XS': {
+            'backbone_cfg': ([2,2,6,2], [40,80,160,320]),
+            'depth': 128,
+            'depth_dim': 32,
+            'deconv3_upsample': False,  # keep output at 32x32 (256/8)
+        },
+        'S': {
+            'backbone_cfg': ([3,3,9,3], [48,96,192,384]),
+            'depth': 256,
+            'depth_dim': 32,
+            'deconv3_upsample': False,
+        },
+        'M': {
+            'backbone_cfg': ([3,3,9,3], [48,96,192,384]),
+            'depth': 256,
+            'depth_dim': 64,
+            'deconv3_upsample': False,
+        },
+        'L': {
+            'backbone_cfg': ([3,3,9,3], [48,96,192,384]),
+            'depth': 512,
+            'depth_dim': 64,
+            'deconv3_upsample': False,
+        },
+    }
+    spec = table[model_type]
+    cfg.backbone_cfg = spec['backbone_cfg']
+    cfg.depth = spec['depth']
+    cfg.depth_dim = spec['depth_dim']
+    
+    # Override with --upsample3 flag if specified
+    use_upsample3 = force_upsample3 if force_upsample3 else spec['deconv3_upsample']
+    setattr(cfg, 'deconv3_upsample', use_upsample3)
+    
+    if force_upsample3 and not spec['deconv3_upsample']:
+        print(f">>> Using 3UP (8->16->32->64) instead of default 2UP for {model_type}")
+        # Adjust output_shape to 64x64 when using 3UP
+        cfg.output_shape = (cfg.input_shape[0]//4, cfg.input_shape[1]//4)
+    else:
+        # Default: keep output_shape at input/8 (32x32 for 256x256 input)
+        cfg.output_shape = (cfg.input_shape[0]//8, cfg.input_shape[1]//8)
+
 # snapshot load
-test_epoch = int(args.test_epoch)
-model_path = 'ConvNeXtPose_S.tar'
-checkpoint_filename = f'snapshot_{test_epoch}.pth'
-# Crear un directorio temporal para extraer el checkpoint completo
-tmp_dir = tempfile.mkdtemp()
+model_path = f'ConvNeXtPose_{args.model_type}.tar'
 
-with zipfile.ZipFile(model_path) as z:
-    members = [m for m in z.namelist() if m.startswith(checkpoint_filename)]
-    if not members:
-        raise FileNotFoundError(f'No se encontró ningún archivo que comience con "{checkpoint_filename}" en {model_path}')
-    for member in members:
-        z.extract(member, path = tmp_dir)
-bio = io.BytesIO()
-with zipfile.ZipFile(bio, 'w') as newzip:
-    for member in members:
-        # Lee el contenido del archivo extraído
-        file_path = os.path.join(tmp_dir, member)
-        with open(file_path, 'rb') as f:
-            data = f.read()
-        prefix = f"{checkpoint_filename}/"
-        if member.startswith(prefix):
-            newname = 'archive/' + member[len(prefix):]  # newname = os.path.relpath(member, checkpoint_filename)
-        else: 
-            newname = member
-        # Remueve el prefijo "snapshot_68.pth/" del nombre interno
-        print(f"Empaquetando: {member} como {newname}")  # Verifica los nombres
-        newzip.writestr(newname, data)
-bio.seek(0)
-map_loc = 'cuda' if torch.cuda.is_available() else 'cpu'
-ckpt = torch.load(bio, map_location=map_loc)
+# robust checkpoint loading (handle DataParallel 'module.' prefix and mismatches)
+def load_checkpoint_flex(model, ckpt_path, device):
+    state = torch.load(ckpt_path, map_location=device)
+    sd = state['network'] if isinstance(state, dict) and 'network' in state else state
+
+    model_sd = model.state_dict()
+    ckpt_keys = list(sd.keys())
+    has_module = any(k.startswith('module.') for k in ckpt_keys)
+    model_has_module = any(k.startswith('module.') for k in model_sd.keys())
+
+    # normalize prefix
+    if has_module and not model_has_module:
+        sd = {k[7:]: v for k,v in sd.items() if k.startswith('module.')}
+    elif not has_module and model_has_module:
+        sd = {f'module.{k}': v for k,v in sd.items()}
+    
+    # Remap head layer names: checkpoint uses Sequential indices (0,1,2...) 
+    # but model uses named attributes (dwconv, norm, pwconv, act, upsample1)
+    # Mapping: 0->dwconv, 1->norm, 2->pwconv (act and upsample1 have no params)
+    remapped_sd = {}
+    layer_name_map = {'0': 'dwconv', '1': 'norm', '2': 'pwconv'}
+    
+    for k, v in sd.items():
+        new_key = k
+        # Match patterns like head.deconv_layers_N.INDEX.param
+        if k.startswith('head.deconv_layers_'):
+            parts = k.split('.')
+            if len(parts) >= 4 and parts[2] in layer_name_map:
+                # Replace index with named layer
+                parts[2] = layer_name_map[parts[2]]
+                new_key = '.'.join(parts)
+        remapped_sd[new_key] = v
+    
+    sd = remapped_sd
+
+    # filter incompatible shapes
+    filtered = {}
+    skipped = []
+    for k,v in sd.items():
+        if k in model_sd and model_sd[k].shape == v.shape:
+            filtered[k] = v
+        else:
+            skipped.append((k, v.shape, model_sd.get(k).shape if k in model_sd else 'KEY_NOT_IN_MODEL'))
+
+    missing = [k for k in model_sd.keys() if k not in filtered]
+    
+    if skipped:
+        print(f"\n>>> Skipping {len(skipped)} incompatible keys (prefix/shape):")
+        for key, ckpt_shape, model_shape in skipped:
+            print(f"    {key}")
+            print(f"      checkpoint: {ckpt_shape}, model: {model_shape}")
+    
+    if missing:
+        print(f"\n>>> Model missing {len(missing)} keys (will remain randomly init):")
+        for key in missing:
+            print(f"    {key} : {model_sd[key].shape}")
+
+    model.load_state_dict(filtered, strict=False)
+
 model = get_pose_net(cfg, False, joint_num)
-model = DataParallel(model).cuda()
-# Usar strict=False para permitir cargar el modelo a pesar de las diferencias en la arquitectura
-# Esto permitirá cargar los pesos que coinciden e ignorar los que no
-model.load_state_dict(ckpt['network'])
+model = model.to(device)
+load_checkpoint_flex(model, model_path, device)
 model.eval()
-
-print("Modelo cargado exitosamente")
-sd = model.module.state_dict() if isinstance(model, DataParallel) else model.state_dict()
-# Create export directory if it doesn't exist
-os.makedirs('export', exist_ok=True)
-torch.save({'network': sd}, os.path.join('export', 'model_opt.pth'))
-print("[INFO] State_dict exportado") 
-# prepare input image
+# image transform
 transform = transforms.Compose([transforms.ToTensor(), transforms.Normalize(
     mean=cfg.pixel_mean, std=cfg.pixel_std)])
 img_path = 'input.jpg'
@@ -145,7 +205,7 @@ for n in range(person_num):
         np.array(bbox_list[n]), original_img_width, original_img_height)
     img, img2bb_trans = generate_patch_image(
         original_img, bbox, False, 1.0, 0.0, False)
-    img = transform(img).cuda()[None, :, :, :]
+    img = transform(img).unsqueeze(0).to(device)
 
     # forward
     with torch.no_grad():
