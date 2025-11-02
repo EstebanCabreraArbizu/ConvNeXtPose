@@ -1,6 +1,6 @@
 # 📚 Índice de Documentación ConvNeXtPose
 
-**Última actualización:** 16 de Octubre, 2025
+**Última actualización:** 17 de Enero, 2025
 
 Este índice organiza toda la documentación del proyecto en categorías para fácil navegación.
 
@@ -33,6 +33,30 @@ Este índice organiza toda la documentación del proyecto en categorías para f�
 - 🔍 Interpretación de "2-UP" vs "3-UP"
 
 **👉 Lee esto si necesitas entender la arquitectura en profundidad**
+
+---
+
+### **3. Resolución de Incompatibilidad de Checkpoints M/L** 🔴 NUEVO
+**Archivos:**
+- `CHECKPOINT_FORMAT_FORENSICS.md` - Investigación forense completa (paso a paso)
+- `CHECKPOINT_FORMAT_MISMATCH_REPORT.md` - Análisis técnico detallado
+- `CHECKPOINT_FORMAT_RESOLUTION_SUMMARY.md` - Resumen ejecutivo
+- `CHECKPOINT_FORMAT_VERIFICATION_SUMMARY.md` - Resumen de verificación
+
+**Propósito:** Documentación completa del problema de formato en checkpoints M/L y su solución  
+**Contenido:**
+- 🔬 Investigación forense: ¿Por qué M/L tienen formato diferente a XS/S?
+- 🔴 Identificación de degradación del 1-1.7% en M/L
+- 🔍 Análisis de causa raíz (código refactorizado en octubre 2023)
+- ✅ Solución implementada (conversión automática de checkpoints)
+- 🧪 Verificación exhaustiva (100% pesos idénticos en 5 tests)
+- 🚀 Plan de testing para recuperar precisión
+
+**👉 Lee esto si:**
+- Trabajas con modelos M/L
+- Investigas la degradación de performance
+- Quieres entender por qué el notebook v6 no "arregló" el problema
+- Necesitas ejecutar conversión de checkpoints
 
 ---
 
@@ -129,6 +153,28 @@ Este índice organiza toda la documentación del proyecto en categorías para f�
 
 ---
 
+## 🛠️ Scripts y Herramientas
+
+### **12. Conversión de Checkpoints**
+**Archivo:** `tool/benchmark/convert_checkpoint_format.py`  
+**Propósito:** Convertir checkpoints M/L del formato Sequential al formato legacy correcto  
+**Uso:**
+```bash
+python convert_checkpoint_format.py --model M
+python convert_checkpoint_format.py --model L --dry-run
+```
+
+### **13. Validación de Checkpoints**
+**Archivo:** `tool/benchmark/validate_converted_simple.py`  
+**Propósito:** Validar integridad de checkpoints convertidos  
+**Uso:**
+```bash
+python validate_converted_simple.py --model M
+python validate_converted_simple.py --model L
+```
+
+---
+
 ## 🗂️ Documentos Históricos (Archivados)
 
 Los siguientes documentos contienen información obsoleta o que ha sido consolidada en los documentos principales. Se mantienen para referencia histórica:
@@ -194,6 +240,10 @@ Los siguientes documentos contienen información obsoleta o que ha sido consolid
 |-----------|--------|---------------------|
 | `GUIA_COMPLETA_ACTUALIZADA.md` | ✅ Actualizado | 16 Oct 2025 |
 | `ANALISIS_UPSAMPLING_MODULES.md` | ✅ Actualizado | 15 Oct 2025 |
+| `CHECKPOINT_FORMAT_MISMATCH_REPORT.md` | ✅ Nuevo | 17 Ene 2025 |
+| `CHECKPOINT_FORMAT_RESOLUTION_SUMMARY.md` | ✅ Nuevo | 17 Ene 2025 |
+| `tool/benchmark/convert_checkpoint_format.py` | ✅ Implementado | 17 Ene 2025 |
+| `tool/benchmark/validate_converted_simple.py` | ✅ Implementado | 17 Ene 2025 |
 | `KAGGLE_EXECUTION_GUIDE.md` | ✅ Válido | - |
 | `UBUNTU_QUICKSTART.md` | ✅ Válido | - |
 | `CHECKLIST_TESTING.md` | ✅ Válido | - |
@@ -221,5 +271,5 @@ Si encuentras errores o quieres mejorar la documentación:
 ---
 
 **Mantenido por:** Esteban Cabrera Arbizu  
-**Última revisión:** 16 de Octubre, 2025  
-**Versión:** 2.0 (Consolidada y verificada)
+**Última revisión:** 17 de Enero, 2025  
+**Versión:** 2.1 (Agregada documentación de resolución de incompatibilidad M/L)
