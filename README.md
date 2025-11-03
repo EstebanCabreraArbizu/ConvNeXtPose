@@ -12,7 +12,7 @@ This repo is official **[PyTorch](https://pytorch.org)** implementation of **[Co
 
 ### **🎯 Documento principal:**
 
-**[DEMO_USAGE_GUIDE.md](DEMO_USAGE_GUIDE.md)** ⭐ - Guía completa con todo verificado
+**[DEMO_USAGE_GUIDE.md](docs/DEMO_USAGE_GUIDE.md)** ⭐ - Guía completa con todo verificado
    - Guía paso a paso de uso del demo en una máquina virtual Ubuntu
    - Instrucciones de instalación de dependencias
    - Descarga de checkpoints necesarios
